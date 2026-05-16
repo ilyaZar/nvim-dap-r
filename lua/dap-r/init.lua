@@ -16,6 +16,8 @@ local defaults = {
   configurations = true,
   filetypes = { "r", "rmd", "quarto", "rnoweb" },
   integrate_rarr_nvim = true,
+  commands = true,
+  keymaps = false,
 }
 
 local state = {
@@ -102,6 +104,23 @@ local function session_from_metadata(path)
   end
 
   return session
+end
+
+local function active_r_session(dap)
+  local focused = dap.session and dap.session()
+  if focused and focused.config and focused.config.type == "r" then
+    return focused
+  end
+
+  if type(dap.sessions) ~= "function" then
+    return nil
+  end
+
+  for _, session in pairs(dap.sessions()) do
+    if session.config and session.config.type == "r" then
+      return session
+    end
+  end
 end
 
 local function resolve_session(opts)
@@ -205,6 +224,20 @@ local function start_rarr(callback, config)
   poll()
 end
 
+local function ensure_configuration(configs, config)
+  for _, existing in ipairs(configs) do
+    if
+      existing.type == config.type
+      and existing.request == config.request
+      and existing.name == config.name
+    then
+      return
+    end
+  end
+
+  table.insert(configs, config)
+end
+
 local function register_configurations(dap)
   if not state.opts.configurations then
     return
@@ -212,12 +245,12 @@ local function register_configurations(dap)
 
   for _, filetype in ipairs(state.opts.filetypes) do
     dap.configurations[filetype] = dap.configurations[filetype] or {}
-    table.insert(dap.configurations[filetype], {
+    ensure_configuration(dap.configurations[filetype], {
       type = "r",
       request = "attach",
       name = "Attach to rarr",
     })
-    table.insert(dap.configurations[filetype], {
+    ensure_configuration(dap.configurations[filetype], {
       type = "r",
       request = "launch",
       name = "Launch rarr",
@@ -229,8 +262,45 @@ function M.current_session()
   return state.current_session
 end
 
+function M.is_active()
+  local ok, dap = pcall(require, "dap")
+  if not ok then
+    return false
+  end
+
+  return active_r_session(dap) ~= nil
+end
+
+function M.start(opts)
+  opts = opts or {}
+
+  local dap = load_dap()
+  local active = active_r_session(dap)
+  if active then
+    if active.stopped_thread_id then
+      dap.continue()
+    end
+    return active
+  end
+
+  if resolve_session(opts) then
+    return M.attach(opts)
+  end
+
+  if state.opts.rarr.mode == "attach" then
+    error("no active rarr DAP session found")
+  end
+
+  return M.launch(opts)
+end
+
 function M.attach(opts)
   local dap = load_dap()
+  local active = active_r_session(dap)
+  if active then
+    return active
+  end
+
   local session = resolve_session(opts)
   if not session then
     error("no active rarr DAP session found")
@@ -292,6 +362,135 @@ function M.setup(opts)
   end
 
   register_configurations(dap)
+  if state.opts.commands then
+    M.create_user_commands()
+  else
+    M.delete_user_commands()
+  end
+  if state.opts.keymaps then
+    M.setup_keymap_autocmds(state.opts.keymaps)
+  else
+    vim.api.nvim_create_augroup("DapRKeymaps", { clear = true })
+  end
+end
+
+function M.setup_keymaps(bufnr, keymaps)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  keymaps = vim.tbl_extend("force", {
+    start = "<leader>dc",
+    breakpoint = "<leader>db",
+  }, keymaps or {})
+
+  if keymaps.start then
+    vim.keymap.set("n", keymaps.start, function()
+      M.start()
+    end, {
+      buffer = bufnr,
+      desc = "R DAP start",
+      silent = true,
+    })
+  end
+
+  if keymaps.breakpoint then
+    vim.keymap.set("n", keymaps.breakpoint, function()
+      load_dap().toggle_breakpoint()
+    end, {
+      buffer = bufnr,
+      desc = "R DAP breakpoint",
+      silent = true,
+    })
+  end
+end
+
+function M.setup_keymap_autocmds(keymaps)
+  local group = vim.api.nvim_create_augroup("DapRKeymaps", { clear = true })
+  local maps = type(keymaps) == "table" and keymaps or {}
+
+  vim.api.nvim_create_autocmd("FileType", {
+    group = group,
+    pattern = state.opts.filetypes,
+    callback = function(event)
+      M.setup_keymaps(event.buf, maps)
+    end,
+  })
+end
+
+function M.delete_user_commands()
+  if not vim.api.nvim_del_user_command then
+    return
+  end
+
+  for _, name in ipairs({
+    "DapRStart",
+    "DapRAttach",
+    "DapRLaunch",
+    "DapRDebugSource",
+  }) do
+    pcall(vim.api.nvim_del_user_command, name)
+  end
+end
+
+function M.create_user_commands()
+  if not vim.api.nvim_create_user_command then
+    return
+  end
+
+  local function command(callback)
+    return function()
+      local ok, err = pcall(callback)
+      if not ok then
+        vim.notify(err, vim.log.levels.ERROR)
+      end
+    end
+  end
+
+  vim.api.nvim_create_user_command(
+    "DapRStart",
+    command(function()
+      M.start()
+    end),
+    {
+      desc = "Attach to active rarr or launch rarr for DAP",
+      nargs = 0,
+      force = true,
+    }
+  )
+
+  vim.api.nvim_create_user_command(
+    "DapRAttach",
+    command(function()
+      M.attach()
+    end),
+    {
+      desc = "Attach nvim-dap to the active rarr session",
+      nargs = 0,
+      force = true,
+    }
+  )
+
+  vim.api.nvim_create_user_command(
+    "DapRLaunch",
+    command(function()
+      M.launch()
+    end),
+    {
+      desc = "Launch rarr and attach nvim-dap",
+      nargs = 0,
+      force = true,
+    }
+  )
+
+  vim.api.nvim_create_user_command(
+    "DapRDebugSource",
+    command(function()
+      M.debug_source()
+    end),
+    {
+      desc = "Attach nvim-dap to rarr using the current source file",
+      nargs = 0,
+      force = true,
+    }
+  )
 end
 
 return M

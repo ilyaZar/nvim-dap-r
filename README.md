@@ -30,6 +30,25 @@ configurations with `nvim-dap`; the DAP server and R runtime state live in
 }
 ```
 
+Installing `rarr.nvim` or `R.nvim` does not install this adapter. If
+`pcall(require, "dap-r")` returns `false`, add `nvim-dap-r` to your plugin
+manager before testing R debugger attach behavior.
+
+For a local development checkout, point your plugin manager at this repository:
+
+```lua
+{
+  name = "nvim-dap-r",
+  dir = vim.fn.expand("~/path/to/nvim-dap-r"),
+  dependencies = {
+    "mfussenegger/nvim-dap",
+  },
+  config = function()
+    require("dap-r").setup()
+  end,
+}
+```
+
 
 ## Recommended UI Stack
 
@@ -86,14 +105,32 @@ require("dap").toggle_breakpoint()
 require("dap").step_over()
 ```
 
+This mirrors the common LazyVim Python flow:
+
+- `<leader>db` sets a normal `nvim-dap` breakpoint
+- `<leader>dc` starts or continues a DAP session
+- `nvim-dap-ui` opens from generic `nvim-dap` session events
+
+For Python, `nvim-dap-python` registers `debugpy` launch and attach
+configurations. For R, `nvim-dap-r` registers the R adapter and discovers or
+starts a `rarr` DAP endpoint.
+
 Default configurations are registered for R filetypes:
 
 - `Attach to rarr`
 - `Launch rarr`
 
+`setup()` also registers R-specific commands:
+
+- `:DapRStart` attaches to the active rarr session or starts rarr
+- `:DapRAttach` is the explicit attach command
+- `:DapRLaunch` starts rarr and attaches `nvim-dap`
+- `:DapRDebugSource` attaches using the current source file as `program`
+
 Helper functions:
 
 ```lua
+require("dap-r").start()
 require("dap-r").attach()
 require("dap-r").launch()
 require("dap-r").debug_source()
@@ -103,6 +140,28 @@ If `rarr.nvim` is installed, an active `rarr` console session can be discovered
 automatically. Otherwise, `nvim-dap-r` can start `rarr` for launch-style
 debugging.
 
+`nvim-dap-r` follows `nvim-dap` and does not install default global keymaps.
+Add buffer-local maps in your Neovim config if you want the R workflow to use
+the same keys as Python:
+
+```lua
+vim.keymap.set("n", "<leader>dc", function()
+  require("dap-r").start()
+end, {
+  buffer = bufnr,
+  desc = "R DAP start",
+})
+```
+
+Or use the helper from an R filetype callback:
+
+```lua
+require("dap-r").setup_keymaps(bufnr, {
+  start = "<leader>dc",
+  breakpoint = "<leader>db",
+})
+```
+
 
 ## Custom Configuration
 
@@ -111,6 +170,7 @@ require("dap-r").setup({
   rarr = {
     command = "rarr",
     args = {},
+    mode = "auto",
     host = "127.0.0.1",
     port = nil,
     metadata_path = nil,
@@ -118,6 +178,8 @@ require("dap-r").setup({
   configurations = true,
   filetypes = { "r", "rmd", "quarto", "rnoweb" },
   integrate_rarr_nvim = true,
+  commands = true,
+  keymaps = false,
 })
 ```
 
