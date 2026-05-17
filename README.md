@@ -52,8 +52,11 @@ For a local development checkout, point your plugin manager at this repository:
 
 ## Recommended UI Stack
 
-`nvim-dap-r` only registers the R adapter and R configurations. It
-does not own debugger panes, watches, scopes, or virtual text.
+`nvim-dap-r` registers the R adapter and R configurations. It also
+sets R-scoped `nvim-dap` source navigation defaults so stops land in
+source buffers instead of debugger UI panes.
+
+It does not own debugger panes, watches, scopes, or virtual text.
 
 Debugger UI plugins should integrate through the active `nvim-dap`
 session, not through `nvim-dap-r` or `rarr.nvim`. That keeps the R
@@ -162,6 +165,19 @@ require("dap-r").setup_keymaps(bufnr, {
 })
 ```
 
+`setup()` installs guarded R-buffer step maps by default:
+
+- `n` steps over
+- `s` steps into
+- `S` steps out
+- `c` continues
+
+These maps are buffer-local and expression-based. They call `nvim-dap` only
+while an R DAP session is stopped; otherwise they return the original Vim key
+so normal search, substitute, and change commands keep working outside the
+debugger. Set `debug_keymaps = false` or set any key to `false` to leave it
+unmapped.
+
 
 ## Custom Configuration
 
@@ -180,8 +196,22 @@ require("dap-r").setup({
   integrate_rarr_nvim = true,
   commands = true,
   keymaps = false,
+  debug_keymaps = {
+    enabled = true,
+    step_over = "n",
+    step_into = "s",
+    step_out = "S",
+    continue = "c",
+  },
+  source_window = {
+    enabled = true,
+    focus_on_stop = true,
+  },
 })
 ```
+
+Set `source_window = false` if you want to manage `nvim-dap` source
+window selection entirely in your own config.
 
 
 [1]: https://github.com/mfussenegger/nvim-dap
