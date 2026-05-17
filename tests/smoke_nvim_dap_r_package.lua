@@ -62,7 +62,7 @@ local function expect_inner_frame(frame, label)
     return false
   end
 
-  if frame.line ~= 22 then
+  if frame.line ~= 23 then
     fail(label .. " line was wrong: " .. vim.inspect(frame))
     return false
   end
@@ -70,7 +70,23 @@ local function expect_inner_frame(frame, label)
   return true
 end
 
-local function request_locals(session, frame, cursor, frames)
+local function variable_by_name(variables, name)
+  for _, variable in ipairs(variables) do
+    if variable.name == name then
+      return variable
+    end
+  end
+end
+
+local function frame_by_name(frames, name)
+  for _, frame in ipairs(frames) do
+    if tostring(frame.name):find(name, 1, true) then
+      return frame
+    end
+  end
+end
+
+local function request_frame_variables(session, frame, callback)
   session:request("scopes", { frameId = frame.id }, function(scope_err, scope_resp)
     if scope_err then
       fail("scopes request failed: " .. vim.inspect(scope_err))
@@ -99,74 +115,125 @@ local function request_locals(session, frame, cursor, frames)
           return
         end
 
-        local variables = variable_resp and variable_resp.variables or {}
-        local checkpoint = nil
-        local payload = nil
-        for _, variable in ipairs(variables) do
-          if variable.name == "checkpoint_value" then
-            checkpoint = variable
-          elseif variable.name == "payload" then
-            payload = variable
-          end
-        end
+        callback(variable_resp and variable_resp.variables or {})
+      end
+    )
+  end)
+end
 
-        if not checkpoint or checkpoint.value ~= "22" then
-          fail("missing checkpoint_value local: " .. vim.inspect(variables))
+local function assert_list_children(session, variable, label, callback)
+  if
+    type(variable.variablesReference) ~= "number"
+    or variable.variablesReference <= 0
+  then
+    fail(label .. " was not expandable: " .. vim.inspect(variable))
+    return
+  end
+
+  session:request(
+    "variables",
+    { variablesReference = variable.variablesReference },
+    function(child_err, child_resp)
+      if child_err then
+        fail(label .. " expansion failed: " .. vim.inspect(child_err))
+        return
+      end
+
+      local children = child_resp and child_resp.variables or {}
+      local child_names = {}
+      for _, child in ipairs(children) do
+        child_names[child.name] = child
+      end
+
+      for _, name in ipairs({ "original", "prepared_value", "label" }) do
+        if not child_names[name] then
+          fail(label .. " child missing: " .. name .. " in " .. vim.inspect(children))
           return
         end
-        if not payload or payload.type ~= "promise" then
-          fail("payload argument was not reported safely: " .. vim.inspect(variables))
+      end
+
+      callback(children)
+    end
+  )
+end
+
+local function finish_success(data)
+  write_result(data)
+
+  dap.continue()
+  vim.defer_fn(function()
+    vim.cmd("qa")
+  end, 100)
+end
+
+local function request_locals(session, frame, cursor, frames)
+  request_frame_variables(session, frame, function(variables)
+    local checkpoint = variable_by_name(variables, "checkpoint_value")
+    local payload = variable_by_name(variables, "payload")
+
+    if not checkpoint or checkpoint.value ~= "22" then
+      fail("missing checkpoint_value local: " .. vim.inspect(variables))
+      return
+    end
+    if not payload or payload.type ~= "promise" then
+      fail("payload argument was not reported safely: " .. vim.inspect(variables))
+      return
+    end
+
+    assert_list_children(session, payload, "payload", function(children)
+      local middle_frame = frame_by_name(frames, "middle_analysis")
+      local outer_frame = frame_by_name(frames, "outer_analysis")
+      if not middle_frame then
+        fail("missing middle_analysis frame: " .. vim.inspect(frames))
+        return
+      end
+      if not outer_frame then
+        fail("missing outer_analysis frame: " .. vim.inspect(frames))
+        return
+      end
+
+      request_frame_variables(session, middle_frame, function(middle_variables)
+        local prepared = variable_by_name(middle_variables, "prepared")
+        if not prepared then
+          fail("missing prepared local: " .. vim.inspect(middle_variables))
           return
         end
         if
-          type(payload.variablesReference) ~= "number"
-          or payload.variablesReference <= 0
+          variable_by_name(middle_variables, "checkpoint_value")
+          or variable_by_name(middle_variables, "payload")
         then
-          fail("payload promise was not expandable: " .. vim.inspect(payload))
+          fail("middle frame showed inner locals: " .. vim.inspect(middle_variables))
           return
         end
 
-        session:request(
-          "variables",
-          { variablesReference = payload.variablesReference },
-          function(child_err, child_resp)
-            if child_err then
-              fail("payload expansion failed: " .. vim.inspect(child_err))
+        assert_list_children(session, prepared, "prepared", function(prepared_children)
+          request_frame_variables(session, outer_frame, function(outer_variables)
+            if not variable_by_name(outer_variables, "x") then
+              fail("missing x in outer frame: " .. vim.inspect(outer_variables))
+              return
+            end
+            if not variable_by_name(outer_variables, "prepared") then
+              fail("missing prepared in outer frame: " .. vim.inspect(outer_variables))
               return
             end
 
-            local children = child_resp and child_resp.variables or {}
-            local child_names = {}
-            for _, child in ipairs(children) do
-              child_names[child.name] = child
-            end
-
-            for _, name in ipairs({ "original", "prepared_value", "label" }) do
-              if not child_names[name] then
-                fail(
-                  "payload child missing: " .. name .. " in " .. vim.inspect(children)
-                )
-                return
-              end
-            end
-
-            write_result({
+            finish_success({
               ok = true,
               current_frame = frame_summary(frame),
               cursor = cursor,
               stack = frame_summaries(frames),
               variables = variable_summaries(variables),
               payload_children = variable_summaries(children),
+              middle_frame = frame_summary(middle_frame),
+              middle_variables = variable_summaries(middle_variables),
+              prepared_children = variable_summaries(prepared_children),
+              outer_frame = frame_summary(outer_frame),
+              outer_variables = variable_summaries(outer_variables),
             })
-
-            dap.continue()
-            vim.defer_fn(function()
-              vim.cmd("qa")
-            end, 100)
-          end
-        )
-      end
-    )
+          end)
+        end)
+      end)
+    end)
   end)
 end
 
@@ -201,7 +268,26 @@ local function request_stack(session, frame, cursor)
   end)
 end
 
+local deadline = vim.uv.now() + 10000
+local finishing = false
+local skipped_initial_browser = false
+local wait_for_stop
+
 local function finish(frame)
+  local source = frame.source or {}
+  if
+    not skipped_initial_browser
+    and tostring(frame.name):find("inner_analysis", 1, true)
+    and source.path == SMOKE_HELPER_SOURCE
+    and frame.line == 20
+  then
+    skipped_initial_browser = true
+    dap.continue()
+    finishing = false
+    vim.defer_fn(wait_for_stop, 100)
+    return
+  end
+
   if not expect_inner_frame(frame, "current frame") then
     return
   end
@@ -213,7 +299,7 @@ local function finish(frame)
     return
   end
 
-  if cursor[1] ~= 22 then
+  if cursor[1] ~= 23 then
     fail("nvim-dap did not show browser line: " .. vim.inspect(cursor))
     return
   end
@@ -227,9 +313,7 @@ local function finish(frame)
   request_stack(session, frame, cursor)
 end
 
-local deadline = vim.uv.now() + 10000
-local finishing = false
-local function wait_for_stop()
+wait_for_stop = function()
   local session = dap.session()
   local frame = session and session.current_frame
   if frame then
