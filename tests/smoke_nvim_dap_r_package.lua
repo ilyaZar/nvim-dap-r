@@ -208,12 +208,25 @@ local function request_locals(session, frame, cursor, frames)
 
         assert_list_children(session, prepared, "prepared", function(prepared_children)
           request_frame_variables(session, outer_frame, function(outer_variables)
+            local outer_prepared = variable_by_name(outer_variables, "prepared")
             if not variable_by_name(outer_variables, "x") then
               fail("missing x in outer frame: " .. vim.inspect(outer_variables))
               return
             end
-            if not variable_by_name(outer_variables, "prepared") then
+            if not outer_prepared then
               fail("missing prepared in outer frame: " .. vim.inspect(outer_variables))
+              return
+            end
+            if outer_prepared.value ~= "List of 3" then
+              fail("prepared parent preview was verbose: " .. vim.inspect(outer_prepared))
+              return
+            end
+            if
+              outer_prepared.value:find("original", 1, true)
+              or outer_prepared.value:find("prepared_value", 1, true)
+              or outer_prepared.value:find("label", 1, true)
+            then
+              fail("prepared parent preview duplicated children: " .. outer_prepared.value)
               return
             end
 
