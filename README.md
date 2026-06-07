@@ -1,14 +1,17 @@
 # nvim-dap-r
 
-`nvim-dap-r` adds R support to [nvim-dap][1] through [rarr][2].
+`nvim-dap-r` adds R support to [nvim-dap][1] through [rarr][2] or
+[`daptadap`][7].
 
 It is not the debugger. It registers the R adapter, default R configurations,
-and a few helper commands. The DAP server and R runtime state live in `rarr`.
+and a few helper commands. The DAP server and R runtime state live in `rarr` or
+in the active R console through `daptadap`.
 
 ## Requirements
 
 - Neovim with [nvim-dap][1]
 - [rarr][2] with DAP support
+- Optional: [`daptadap`][7] for the classic [R.nvim][8] console backend
 - Optional: [rarr.nvim][3] for its R console workflow
 - Optional: [nvim-dap-ui][4] or [nvim-dap-view][6] for debugger panes
 - Optional: [nvim-dap-virtual-text][5] for inline values
@@ -64,6 +67,20 @@ If `rarr.nvim` is installed, `nvim-dap-r` can discover its active `rarr`
 console session. Otherwise, `Launch rarr` starts `rarr` and attaches
 `nvim-dap`.
 
+To use the classic `R.nvim` console backend, install `daptadap` in the R
+library used by your console and select the `classic` backend:
+
+```lua
+require("dap-r").setup({
+  backend = "classic",
+  classic = {
+    auto_start = false,
+    watch_console = true,
+    console = "r-nvim",
+  },
+})
+```
+
 ## Usage
 
 Use the commands:
@@ -73,12 +90,18 @@ Use the commands:
 :DapRAttach
 :DapRLaunch
 :DapRDebugSource
+:DapRClassicStart
+:DapRClassicAttach
+:DapRClassicDebugSource
 ```
 
 - `:DapRStart` attaches to the active `rarr` session or starts `rarr`
 - `:DapRAttach` attaches to an existing `rarr` session
 - `:DapRLaunch` starts `rarr` and attaches `nvim-dap`
 - `:DapRDebugSource` attaches with the current source file as `program`
+- `:DapRClassicStart` starts `daptadap` in the active `R.nvim` console
+- `:DapRClassicAttach` attaches `nvim-dap` to the classic console backend
+- `:DapRClassicDebugSource` sources the current file through `daptadap`
 
 The same actions are available from Lua:
 
@@ -87,6 +110,9 @@ require("dap-r").start()
 require("dap-r").attach()
 require("dap-r").launch()
 require("dap-r").debug_source()
+require("dap-r").classic_start()
+require("dap-r").classic_attach()
+require("dap-r").classic_debug_source()
 ```
 
 After attaching, use regular `nvim-dap` commands:
@@ -187,6 +213,7 @@ Most users can keep the defaults:
 
 ```lua
 require("dap-r").setup({
+  backend = "rarr",
   rarr = {
     command = "rarr",
     args = {},
@@ -194,6 +221,16 @@ require("dap-r").setup({
     host = "127.0.0.1",
     port = nil,
     metadata_path = nil,
+  },
+  classic = {
+    enabled = true,
+    package = "daptadap",
+    host = "127.0.0.1",
+    port = 0,
+    metadata_path = nil,
+    auto_start = true,
+    watch_console = true,
+    console = "r-nvim",
   },
   configurations = true,
   filetypes = { "r", "rmd", "quarto", "rnoweb" },
@@ -224,3 +261,5 @@ selection entirely in your own config.
 [4]: https://github.com/rcarriga/nvim-dap-ui
 [5]: https://github.com/theHamsta/nvim-dap-virtual-text
 [6]: https://github.com/igorlfs/nvim-dap-view
+[7]: https://github.com/ilyaZar/daptadap
+[8]: https://github.com/R-nvim/R.nvim

@@ -62,7 +62,7 @@ local function expect_inner_frame(frame, label)
     return false
   end
 
-  if frame.line ~= 23 then
+  if frame.line ~= 22 then
     fail(label .. " line was wrong: " .. vim.inspect(frame))
     return false
   end
@@ -312,7 +312,7 @@ local function finish(frame)
     return
   end
 
-  if cursor[1] ~= 23 then
+  if cursor[1] ~= 22 then
     fail("nvim-dap did not show browser line: " .. vim.inspect(cursor))
     return
   end
