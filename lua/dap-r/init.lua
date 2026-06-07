@@ -1,10 +1,11 @@
----@mod dap-r R extension for nvim-dap backed by rarr
+---@mod dap-r R extension for nvim-dap backed by rarr or R.nvim
 
 local M = {}
 
 local uv = vim.uv or vim.loop
 
 local defaults = {
+  backend = "rarr",
   rarr = {
     command = "rarr",
     args = {},
@@ -12,6 +13,16 @@ local defaults = {
     host = "127.0.0.1",
     port = nil,
     metadata_path = nil,
+  },
+  classic = {
+    enabled = true,
+    package = "daptadap",
+    host = "127.0.0.1",
+    port = 0,
+    metadata_path = nil,
+    auto_start = true,
+    watch_console = true,
+    console = "r-nvim",
   },
   configurations = true,
   filetypes = { "r", "rmd", "quarto", "rnoweb" },
@@ -35,6 +46,10 @@ local defaults = {
 local state = {
   opts = vim.deepcopy(defaults),
   current_session = nil,
+  current_sessions = {
+    rarr = nil,
+    classic = nil,
+  },
   source_window_switchbuf = nil,
   source_window_seen_sessions = setmetatable({}, { __mode = "k" }),
 }
@@ -120,9 +135,18 @@ local function session_from_metadata(path)
   return session
 end
 
-local function active_r_session(dap)
+local function session_backend(session)
+  return (session.config and session.config.backend) or "rarr"
+end
+
+local function active_r_session(dap, backend)
   local focused = dap.session and dap.session()
-  if focused and focused.config and focused.config.type == "r" then
+  if
+    focused
+    and focused.config
+    and focused.config.type == "r"
+    and (backend == nil or session_backend(focused) == backend)
+  then
     return focused
   end
 
@@ -131,7 +155,11 @@ local function active_r_session(dap)
   end
 
   for _, session in pairs(dap.sessions()) do
-    if session.config and session.config.type == "r" then
+    if
+      session.config
+      and session.config.type == "r"
+      and (backend == nil or session_backend(session) == backend)
+    then
       return session
     end
   end
@@ -234,6 +262,7 @@ local function start_rarr(callback, config)
       session.job = job
       session.bufnr = bufnr
       state.current_session = session
+      state.current_sessions.rarr = session
       callback(server_adapter(session))
       return
     end
@@ -274,12 +303,29 @@ local function register_configurations(dap)
       type = "r",
       request = "attach",
       name = "Attach to rarr",
+      backend = "rarr",
     })
     ensure_configuration(dap.configurations[filetype], {
       type = "r",
       request = "launch",
       name = "Launch rarr",
+      backend = "rarr",
     })
+    if state.opts.classic and state.opts.classic.enabled ~= false then
+      ensure_configuration(dap.configurations[filetype], {
+        type = "r",
+        request = "attach",
+        name = "Attach to R console",
+        backend = "classic",
+      })
+      ensure_configuration(dap.configurations[filetype], {
+        type = "r",
+        request = "attach",
+        name = "Debug R source in console",
+        backend = "classic",
+        program = "${file}",
+      })
+    end
   end
 end
 
@@ -400,24 +446,28 @@ local function setup_source_window(dap)
   end
 end
 
-function M.current_session()
+function M.current_session(backend)
+  if backend then
+    return state.current_sessions[backend]
+  end
+
   return state.current_session
 end
 
-function M.is_active()
+function M.is_active(backend)
   local ok, dap = pcall(require, "dap")
   if not ok then
     return false
   end
 
-  return active_r_session(dap) ~= nil
+  return active_r_session(dap, backend) ~= nil
 end
 
 function M.start(opts)
   opts = opts or {}
 
   local dap = load_dap()
-  local active = active_r_session(dap)
+  local active = active_r_session(dap, "rarr")
   if active then
     if active.stopped_thread_id then
       dap.continue()
@@ -438,7 +488,7 @@ end
 
 function M.attach(opts)
   local dap = load_dap()
-  local active = active_r_session(dap)
+  local active = active_r_session(dap, "rarr")
   if active then
     return active
   end
@@ -449,10 +499,12 @@ function M.attach(opts)
   end
 
   state.current_session = session
+  state.current_sessions.rarr = session
   dap.run(vim.tbl_extend("force", {
     type = "r",
     request = "attach",
     name = "Attach to rarr",
+    backend = "rarr",
   }, opts or {}))
 end
 
@@ -462,6 +514,7 @@ function M.launch(opts)
     type = "r",
     request = "launch",
     name = "Launch rarr",
+    backend = "rarr",
   }, opts or {}))
 end
 
@@ -478,11 +531,47 @@ function M.debug_source(opts)
   }, opts))
 end
 
+function M.classic_start(opts)
+  return require("dap-r.classic").start(opts)
+end
+
+function M.classic_attach(opts)
+  local dap = load_dap()
+  return dap.run(vim.tbl_extend("force", {
+    type = "r",
+    request = "attach",
+    name = "Attach to R console",
+    backend = "classic",
+  }, opts or {}))
+end
+
+function M.classic_debug_source(opts)
+  opts = opts or {}
+  local current_file = vim.api.nvim_buf_get_name(0)
+  local program = opts.program or (current_file ~= "" and current_file or nil)
+  if not program then
+    error("classic_debug_source requires a file-backed buffer or opts.program")
+  end
+
+  return require("dap-r.classic").debug_source(program, opts)
+end
+
 function M.setup(opts)
   local dap = load_dap()
   state.opts = vim.tbl_deep_extend("force", defaults, opts or {})
+  require("dap-r.classic").setup(state.opts.classic)
 
   dap.adapters.r = function(callback, config)
+    local backend = config.backend or state.opts.backend or "rarr"
+
+    if backend == "classic" then
+      require("dap-r.classic").adapter(callback, config)
+      return
+    end
+    if backend ~= "rarr" then
+      error("unsupported dap-r backend: " .. tostring(backend))
+    end
+
     local request = config.request or state.opts.rarr.mode
 
     if request == "launch" then
@@ -500,6 +589,7 @@ function M.setup(opts)
     end
 
     state.current_session = session
+    state.current_sessions.rarr = session
     callback(server_adapter(session))
   end
 
@@ -651,6 +741,9 @@ function M.delete_user_commands()
     "DapRAttach",
     "DapRLaunch",
     "DapRDebugSource",
+    "DapRClassicStart",
+    "DapRClassicAttach",
+    "DapRClassicDebugSource",
   }) do
     pcall(vim.api.nvim_del_user_command, name)
   end
@@ -713,6 +806,42 @@ function M.create_user_commands()
     end),
     {
       desc = "Attach nvim-dap to rarr using the current source file",
+      nargs = 0,
+      force = true,
+    }
+  )
+
+  vim.api.nvim_create_user_command(
+    "DapRClassicStart",
+    command(function()
+      M.classic_start()
+    end),
+    {
+      desc = "Start the daptadap helper in the active R.nvim console",
+      nargs = 0,
+      force = true,
+    }
+  )
+
+  vim.api.nvim_create_user_command(
+    "DapRClassicAttach",
+    command(function()
+      M.classic_attach()
+    end),
+    {
+      desc = "Attach nvim-dap to the active R.nvim classic session",
+      nargs = 0,
+      force = true,
+    }
+  )
+
+  vim.api.nvim_create_user_command(
+    "DapRClassicDebugSource",
+    command(function()
+      M.classic_debug_source()
+    end),
+    {
+      desc = "Source the current file through daptadap",
       nargs = 0,
       force = true,
     }
